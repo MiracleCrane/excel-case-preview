@@ -1,0 +1,14 @@
+/desktop/build/
+/desktop/dist/
+*.dll
+*.exe
+*.xlsx
+*.xlsm
+*.png
+*.gif
+*.webm
+*.zip
+*.log
+*.user
+*.pdb
+.vs/
