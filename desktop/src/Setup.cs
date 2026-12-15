@@ -17,6 +17,15 @@ internal static class Setup {
     static string Dll=Path.Combine(Folder,"CasePreview.Excel.dll"),Source=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"CasePreview.Excel.dll");
     static string[] Roots=new[]{Classes+@"CLSID\"+Clsid,Classes+Product,Classes+@"CLSID\"+Ctlid,Classes+Control,Addin};
     static RegistryKey User;
+    // A packaged launcher may virtualize both LocalAppData and HKCU. A successful
+    // in-process readback in that environment cannot prove discovery by desktop Excel.
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
+    static extern int GetCurrentPackageFullName(ref int length, StringBuilder name);
+    static bool HasPackageIdentity(){
+        int length=0;
+        try{return GetCurrentPackageFullName(ref length,null)==122 && length>0;}
+        catch(EntryPointNotFoundException){return false;}
+    }
     static bool Foreign(string relative){
         using(var k=User.OpenSubKey(relative))return k!=null && (string)k.GetValue(Owner)!=Marker;
     }
@@ -93,6 +102,10 @@ internal static class Setup {
 
         var title="Excel 用例预览";
         try{
+            if(HasPackageIdentity()){
+                MessageBox.Show("当前启动方式可能将加载项安装到隔离环境。请在 Windows 文件资源管理器中双击安装程序，再从那里打开 Excel。未修改安装。",title,MessageBoxButtons.OK,MessageBoxIcon.Information);
+                return 2;
+            }
             User=RegistryKey.OpenBaseKey(RegistryHive.CurrentUser,RegistryView.Registry64);
             bool remove=Exists(Addin);
             foreach(var key in Roots)if(Foreign(key))throw new InvalidOperationException("发现同名注册项，未修改。");
@@ -103,7 +116,7 @@ internal static class Setup {
                 if(MessageBox.Show(confirm,title,MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return 0;
             }
             if(remove)Remove();else Install();
-            MessageBox.Show(remove?"已卸载。":"已安装。请用 Excel 打开归档，选择用例行。再次运行本程序可卸载。",title);
+            MessageBox.Show(remove?"已卸载。":"已安装。请用 Excel 打开归档。关闭预览后，双击 B 列用例编号可再次打开。再次运行本程序可卸载。",title);
             return 0;
         }catch(Exception ex){
             MessageBox.Show(ex.Message,title,MessageBoxButtons.OK,MessageBoxIcon.Warning);

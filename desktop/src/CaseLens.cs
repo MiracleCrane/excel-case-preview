@@ -10,9 +10,20 @@ using Extensibility;
 using Office=Microsoft.Office.Core;
 using X=Microsoft.Office.Interop.Excel;
 [assembly:ComVisible(false)]
-[assembly:System.Reflection.AssemblyVersion("1.0.2.0")]
+[assembly:System.Reflection.AssemblyVersion("1.0.3.0")]
 [assembly:System.Reflection.AssemblyTitle("用例预览")]
 namespace CaseLens {
+    // Excel can temporarily hide panes when windows change. Only a close in the current
+    // window is a dismissal. Programmatic hiding (for example a blank row) is transient.
+    internal sealed class PanePreference {
+        readonly HashSet<int> dismissed = new HashSet<int>();
+        public bool Suppressed(int window){return dismissed.Contains(window);}
+        public void Visibility(int owner,int active,bool visible,bool updating){
+            if(!updating && owner!=0 && owner==active && !visible) dismissed.Add(owner);
+        }
+        public void Reopen(int window){dismissed.Remove(window);}
+        public void Clear(){dismissed.Clear();}
+    }
     internal sealed class Asset : IDisposable {
         public MemoryStream Stream;
         public Image Image;
@@ -176,6 +187,8 @@ namespace CaseLens {
         bool busy;
         string last;
         bool marked;
+        // Closing the pane opts out for this Excel window. Moving to another case is not a request to reopen it.
+        readonly PanePreference preference = new PanePreference();
         static string Text(object obj){return Convert.ToString(obj,CultureInfo.InvariantCulture)??"";}
         public void OnConnection(object application,ext_ConnectMode mode,object addInInst,ref Array custom) {
             app=(X.Application)application;
@@ -184,6 +197,8 @@ namespace CaseLens {
             app.SheetActivate+=OnSheet;
             app.SheetChange+=OnEdited;
             app.SheetSelectionChange+=OnSelection;
+            app.SheetBeforeDoubleClick+=OnDoubleClick;
+            app.WorkbookOpen+=OnOpen;
             Update(null,null);
         }
         public void CTPFactoryAvailable(Office.ICTPFactory f){factory=f;Update(null,null);}
@@ -192,8 +207,46 @@ namespace CaseLens {
         public void OnBeginShutdown(ref Array custom){Detach();}
         public void OnDisconnection(ext_DisconnectMode mode,ref Array custom){Detach();}
         void OnWindow(X.Workbook book,X.Window window){last=null;marked=false;Update(null,null);}
+        void OnOpen(X.Workbook book){last=null;marked=false;Update(null,null);}
         void OnSheet(object sheet){last=null;marked=false;Update(sheet as X.Worksheet,null);}
-        void OnSelection(object sheet,X.Range target){if(marked)Update(sheet as X.Worksheet,target);}
+        void OnSelection(object sheet,X.Range target){
+            if(!marked||busy||preference.Suppressed(hwnd))return;
+            if(pane!=null && last!=null && !pane.Visible){
+                preference.Visibility(hwnd,app.ActiveWindow.Hwnd,false,busy);
+                return;
+            }
+            Update(sheet as X.Worksheet,target);
+        }
+        void OnPaneVisibility(Office.CustomTaskPane changed){
+            if(busy||hwnd==0||changed!=pane)return;
+            try{
+                if(!changed.Visible && app.ActiveWindow!=null && app.ActiveWindow.Hwnd==hwnd){
+                    preference.Visibility(hwnd,app.ActiveWindow.Hwnd,changed.Visible,busy);
+                    last=null;
+                    if(view!=null && !view.IsDisposed)view.ResetView();
+                }
+            }catch(COMException){ /* Excel may already be closing the window. */ }
+        }
+        void OnDoubleClick(object sheet,X.Range target,ref bool cancel){
+            if(busy||cancel||!marked||target==null||target.Column!=2||target.Row<6)return;
+            try{
+                var ws=sheet as X.Worksheet;
+                if(ws==null||Text(ws.Range["B5"].Value2)!="编号"||Text(ws.Range["C5"].Value2)!="测试场景"
+                    ||Text(ws.Range["D5"].Value2)!="结论"||Text(target.Value2)==""||Text(ws.Range["C"+target.Row].Value2)=="")return;
+                var window=app.ActiveWindow;
+                if(window==null)return;
+                if(pane!=null && pane.Visible){
+                    pane.Visible=false;
+                    preference.Visibility(window.Hwnd,window.Hwnd,false,false);
+                    cancel=true;
+                    return;
+                }
+                preference.Reopen(window.Hwnd);
+                last=null;
+                Update(ws,target);
+                cancel=pane!=null&&pane.Visible;
+            }catch(COMException){ /* Leave the normal Excel action available if the window changed. */ }
+        }
         void OnEdited(object sheet,X.Range target){
             if(!marked||busy||pane==null||!pane.Visible)return;
             // Re-evaluate only an edit to the active case or a sort of the displayed table.
@@ -201,13 +254,22 @@ namespace CaseLens {
             last=null;Update(app.ActiveSheet as X.Worksheet,null);
         }
         void OnClose(X.Workbook book,ref bool cancel){
-            try {if(pane!=null && book.Windows.Count>0 && book.Windows[1].Hwnd==hwnd)ReleasePane();}catch(COMException){ReleasePane();}
+            try {
+                for(int i=1;i<=book.Windows.Count;i++){
+                    int handle=book.Windows[i].Hwnd;
+                    preference.Reopen(handle);
+                    if(handle==hwnd)ReleasePane();
+                }
+            }catch(COMException){ReleasePane();}
         }
         void ReleasePane(){
             var old=pane;pane=null;hwnd=0;last=null;
             if(view!=null && !view.IsDisposed)view.ResetView();
             view=null;
-            if(old!=null)try{old.Delete();}catch(COMException){}
+            if(old!=null){
+                try{old.VisibleStateChange-=OnPaneVisibility;}catch(COMException){}
+                try{old.Delete();}catch(COMException){}
+            }
         }
         void Detach(){
             if(app!=null){
@@ -217,9 +279,11 @@ namespace CaseLens {
                     app.SheetActivate-=OnSheet;
                     app.SheetChange-=OnEdited;
                     app.SheetSelectionChange-=OnSelection;
+                    app.SheetBeforeDoubleClick-=OnDoubleClick;
+                    app.WorkbookOpen-=OnOpen;
                 }catch(COMException){}
             }
-            ReleasePane();factory=null;app=null;
+            ReleasePane();preference.Clear();factory=null;app=null;
             // Excel can retain the process while the CLR holds RCWs for read-only ranges.
             // Clear subscriptions and allow our short-lived COM proxies to be finalized on disconnect.
             GC.Collect();GC.WaitForPendingFinalizers();GC.Collect();
@@ -273,6 +337,10 @@ namespace CaseLens {
                 }
                 var titles=(object[,])sheet.Range["B5:D5"].Value2;
                 if(Text(titles[1,1])!="编号"||Text(titles[1,2])!="测试场景"||Text(titles[1,3])!="结论"){ReleasePane();return;}
+                if(preference.Suppressed(win.Hwnd)){
+                    hwnd=win.Hwnd;
+                    return;
+                }
                 var cell=target??app.ActiveCell;if(cell==null)return;
                 int r=cell.Row;
                 if(r<6){if(pane!=null)return;r=6;}
@@ -284,6 +352,7 @@ namespace CaseLens {
                 if(Text(lib.Range["A2"].Value2)!="CasePreview/1"){ReleasePane();return;}
                 if(pane==null){
                     pane=factory.CreateCTP("CaseLens.EvidencePane","用例预览",win);
+                    pane.VisibleStateChange+=OnPaneVisibility;
                     hwnd=win.Hwnd;
                     view=(EvidencePane)pane.ContentControl;
                     pane.DockPosition=Office.MsoCTPDockPosition.msoCTPDockPositionRight;

@@ -5,8 +5,15 @@
 ## 使用
 
 1. 在装有 64 位桌面 Excel 的 Windows 上，使用 PowerShell 在仓库根目录执行 `./desktop/build.ps1`。需要 .NET Framework 4.8 和 Office 互操作程序集。构建只生成文件。
-2. 保存并关闭 Excel。将 `desktop/dist` 下的文件放在一起，运行 `CaseLensSetup.exe` 并确认安装。仅注册到当前 Windows 用户。关闭 Excel 后再次运行同一安装程序即可卸载。
-3. 打开按[工作簿格式](docs/format.md)制作的 .xlsx，选择用例行的文字单元格。动图自动播放，截图可翻页或轮播。点击画面放大，按 Esc 返回。
+2. 保存并关闭 Excel。将 `desktop/dist` 下的文件放在一起，在 Windows 文件资源管理器里双击 `CaseLensSetup.exe` 并确认安装。仅注册到当前 Windows 用户。关闭 Excel 后再次运行同一安装程序即可卸载。升级前请使用原安装包卸载旧版。
+3. 从资源管理器直接打开按[工作簿格式](docs/format.md)制作的 .xlsx，选中用例行的文字单元格。动图自动播放，截图可翻页或轮播。点击画面放大，按 Esc 返回。
+4. 点右侧窗格的关闭按钮后，在当前工作簿窗口内换行、筛选或切换工作表都不会主动展开。双击 B 列的用例编号可重新打开，再次双击可收起。关闭文件再打开时恢复默认预览。
+
+如果没有预览，请先在 Excel 的「文件 → 选项 → 加载项 → 管理 COM 加载项 → 转到」检查“用例预览”是否已启用。安装或升级后需保存工作并完全退出 Excel 再重新打开。
+
+在 Windows 桌面 Excel 的表格区域，按住 Ctrl 和 Shift 再转动滚轮可[横向滚动](https://support.microsoft.com/en-us/accessibility/excel/keyboard-shortcuts-in-excel)。加载项不拦截键盘和鼠标消息。
+
+从带应用包标识的宿主直接运行安装程序时，Windows 可能隔离加载项文件和注册表。安装程序会提示改用资源管理器。构建后可用 `./desktop/tests/Test-PanePreference.ps1` 测试窗格关闭和重新打开的状态，不会启动 Excel 或安装插件。
 
 ## 归档
 
